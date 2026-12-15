@@ -1,0 +1,28 @@
+general: # Required
+  background: /path/to/background.png
+  recently_played: 100
+  music: /path/to/music
+  play: shuffle
+  layout: vertical
+directory1:
+  title: "Directory 1"
+  type: directory
+  directory: /path/to/files
+  exec: /usr/bin/command --parameters $file
+  extensions:
+    - txt
+    - zip
+directory2:
+  title: "Directory 2"
+  type: directory
+  directory: /path/to/other/files
+  exec: /usr/bin/command --parameters $file
+  extensions:
+    - doc
+    - pdf
+services:
+  title: "Services"
+  type: list
+  entries:
+    - title: "Steam"
+      exec: /usr/bin/steam -tenfoot
