@@ -14,7 +14,6 @@ Use spaces, not tabs, for YAML indentation.
 ```yaml
 general: 
   background: /path/to/background.png
-  recently_played: 20
   music: /path/to/music
   play: shuffle
   layout: vertical
@@ -39,7 +38,6 @@ All `general` settings are optional; the entire mapping may be omitted.
 | Option | Default | Description |
 | --- | --- | --- |
 | `background` | No background | Absolute path to a PNG, JPG, JPEG, MP4, MOV, AVI, or WEBM file. Videos play silently and loop. Video support depends on the available Qt multimedia codecs. |
-| `recently_played` | Omitted (disabled) | Maximum number of distinct titles to show in Recently Played, ordered most recently played first. Set to `20` for the last 20 titles. Values above 100 are capped at 100 with a warning; zero or a negative number disables the section. The section is hidden when history is empty. History is stored in `state.json` beside the application. |
 | `layout` | `horizontal` | Set to `vertical` to show shorter tiles in vertical lists, with section titles above side-by-side lists. Use Up/Down to move between tiles and Left/Right to switch sections; horizontal layout uses the opposite directions. The active section is centered horizontally in vertical layout and aligned at the top in horizontal layout. |
 | `music` | Empty (disabled) | Absolute path to a directory of music files. Supported extensions are MP3, OGG, WAV, FLAC, M4A, AAC, and OPUS. Files are found in the directory itself, not recursively; a missing directory or one without supported files is ignored. |
 | `play` | `single` | With a valid music directory, `single` chooses one random track and loops it; `shuffle` plays the tracks in a random order and repeats the playlist; a music filename selects that file and loops it. A missing named file produces a warning and falls back to a random track, if available. |
@@ -81,10 +79,8 @@ python main.py
 Press Escape to exit fullscreen.
 
 Press `F` or the controller's X button on a selected game or application tile
-to add or remove it from Favorites. The Favorites section appears before
-Recently Played when it contains tiles. Both lists are stored independently in
-`state.json`; the System section can clear either list after confirmation.
-Existing Recently Played history in the earlier list format is retained.
+to add or remove it from Favorites. Favorites are stored in `state.json`, and
+the System section can clear them after confirmation.
 
 ## Test
 

@@ -8,7 +8,7 @@ import random
 import shlex
 import shutil
 import subprocess
-from typing import Any, Callable
+from typing import Any
 
 import yaml
 
@@ -59,20 +59,6 @@ def load_layout(config_path: str | Path) -> str:
     if not isinstance(layout, str) or layout not in {"horizontal", "vertical"}:
         raise ValueError("'general.layout' must be 'horizontal' or 'vertical'")
     return layout
-
-
-def load_recently_played_limit(
-    config_path: str | Path, warn: Callable[[str], None] | None = None
-) -> int:
-    general = _load_config(config_path).get("general", {})
-    if not isinstance(general, dict):
-        raise ValueError("'general' must be a mapping")
-    recently_played = general.get("recently_played", 0)
-    if isinstance(recently_played, bool) or not isinstance(recently_played, int):
-        raise ValueError("'general.recently_played' must be an integer")
-    if recently_played > 100 and warn is not None:
-        warn("Recently Played limit exceeds 100; using 100 instead.")
-    return max(0, min(recently_played, 100))
 
 
 def load_music_selection(config_path: str | Path) -> MusicSelection:
@@ -131,37 +117,31 @@ def _load_state(path: Path) -> dict[str, Any]:
         data: Any = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
         raise ValueError(f"Invalid state file: {error}") from error
-    if isinstance(data, list):
-        return {"recently_played": data}
     if not isinstance(data, dict):
-        raise ValueError("State file must contain a JSON object or a recently played list")
+        raise ValueError("State file must contain a JSON object")
     return data
 
 
-def _load_state_tiles(path: str | Path, key: str, limit: int | None = None) -> list[LaunchTile]:
+def _load_state_tiles(path: str | Path, key: str) -> list[LaunchTile]:
     data = _load_state(Path(path)).get(key, [])
     if not isinstance(data, list):
         raise ValueError(f"State {key} must contain a JSON list")
 
     tiles: list[LaunchTile] = []
-    for index, item in enumerate(data if limit is None else data[:max(0, min(limit, 100))]):
+    for index, item in enumerate(data):
         if not isinstance(item, dict):
-            raise ValueError(f"Recently played entry {index + 1} must be a JSON object")
+            raise ValueError(f"State entry {index + 1} must be a JSON object")
         title = item.get("title")
         command = item.get("command")
         game_value = item.get("game")
         if not isinstance(title, str) or not isinstance(command, str):
-            raise ValueError(f"Recently played entry {index + 1} requires title and command strings")
+            raise ValueError(f"State entry {index + 1} requires title and command strings")
         if game_value is not None and not isinstance(game_value, str):
-            raise ValueError(f"Recently played entry {index + 1} game must be a string or null")
+            raise ValueError(f"State entry {index + 1} game must be a string or null")
         tiles.append(
             LaunchTile(title, command, Path(game_value) if game_value is not None else None)
         )
     return tiles
-
-
-def load_recently_played(recently_played_path: str | Path, limit: int = 20) -> list[LaunchTile]:
-    return _load_state_tiles(recently_played_path, "recently_played", limit)
 
 
 def load_favorites(state_path: str | Path) -> list[LaunchTile]:
@@ -183,10 +163,6 @@ def _save_state_tiles(path: str | Path, key: str, tiles: list[LaunchTile]) -> No
         json.dumps(state, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-
-
-def save_recently_played(recently_played_path: str | Path, tiles: list[LaunchTile], limit: int = 20) -> None:
-    _save_state_tiles(recently_played_path, "recently_played", tiles[:max(0, min(limit, 100))])
 
 
 def save_favorites(state_path: str | Path, tiles: list[LaunchTile]) -> None:

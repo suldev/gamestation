@@ -16,7 +16,7 @@ def make_transition(app, monkeypatch, tmp_path, video=False):
     monkeypatch.setattr(GameStation, "_start_controller_input", lambda self: None)
     boot_screen = BootScreen()
     boot_screen.show()
-    window = GameStation([], recently_played_path=tmp_path / "state.json")
+    window = GameStation([], state_path=tmp_path / "state.json")
     if video:
         window.video_background = VideoBackground()
     handoff = _StartupHandoff(window, boot_screen)
@@ -52,7 +52,7 @@ def test_main_window_is_covered_before_show_and_during_alignment(app, monkeypatc
     boot_screen = BootScreen()
     boot_screen.showFullScreen()
     app.processEvents()
-    window = GameStation([], recently_played_path=tmp_path / "state.json")
+    window = GameStation([], state_path=tmp_path / "state.json")
     window.video_background = VideoBackground()
     handoff = _StartupHandoff(window, boot_screen)
     show_full_screen = window.showFullScreen
@@ -122,7 +122,7 @@ def test_video_handoff_accepts_frame_received_before_showing_window(app, monkeyp
     monkeypatch.setattr(GameStation, "_start_controller_input", lambda self: None)
     boot_screen = BootScreen()
     boot_screen.show()
-    window = GameStation([], recently_played_path=tmp_path / "state.json")
+    window = GameStation([], state_path=tmp_path / "state.json")
     window.video_background = VideoBackground()
     image = QImage(16, 16, QImage.Format.Format_RGB32)
     image.fill(0xFF112233)

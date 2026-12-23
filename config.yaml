@@ -1,6 +1,5 @@
 general: # Required
   background: /path/to/background.png
-  recently_played: 100
   music: /path/to/music
   play: shuffle
   layout: vertical

@@ -39,8 +39,6 @@ from launcher import (
     even_size,
     load_background,
     load_favorites,
-    load_recently_played,
-    load_recently_played_limit,
     load_layout,
     load_music,
     load_music_selection,
@@ -49,7 +47,6 @@ from launcher import (
     probe_video_duration,
     probe_video_size,
     rescale_video_arguments,
-    save_recently_played,
     save_favorites,
 )
 
@@ -289,8 +286,7 @@ class GameStation(QMainWindow):
         self,
         sections: list[TileSection],
         background: Path | None = None,
-        recently_played_limit: int = 0,
-        recently_played_path: Path | None = None,
+        state_path: Path | None = None,
         music: Path | None = None,
         boot_screen: BootScreen | None = None,
         music_tracks: list[Path] | None = None,
@@ -351,30 +347,19 @@ class GameStation(QMainWindow):
         self.content_layout = content_layout
         self.section_columns: dict[QWidget, int] = {}
 
-        self.recently_played_limit = max(0, min(recently_played_limit, 100))
-        self.recently_played_path = recently_played_path or Path(__file__).with_name("state.json")
-        self.recently_played: list[LaunchTile] = []
-        self.recently_played_row_scroll: QScrollArea | None = None
-        self.recently_played_heading: QWidget | None = None
-        self.recently_played_load_error: str | None = None
+        self.state_path = state_path or Path(__file__).with_name("state.json")
         self.favorites: list[LaunchTile] = []
         self.favorites_row_scroll: QScrollArea | None = None
         self.favorites_load_error: str | None = None
         try:
-            self.favorites = load_favorites(self.recently_played_path)
+            self.favorites = load_favorites(self.state_path)
         except (OSError, ValueError) as error:
             self.favorites_load_error = f"Could not load favorites: {error}"
-        if self.recently_played_limit:
-            try:
-                self.recently_played = load_recently_played(self.recently_played_path, self.recently_played_limit)
-            except (OSError, ValueError) as error:
-                self.recently_played_load_error = f"Could not load recently played: {error}"
 
         self.boot_screen = boot_screen
         if self.boot_screen is not None:
             total_tiles = sum(len(section.tiles) for section in sections)
-            total_tiles += len(self.recently_played) if self.recently_played_limit else 0
-            total_tiles += len(self.favorites) + 7
+            total_tiles += len(self.favorites) + 6
             self.boot_screen.start_build(total_tiles)
 
         self.tile_buttons: list[QPushButton] = []
@@ -384,9 +369,9 @@ class GameStation(QMainWindow):
         self.tile_row_headings: list[QWidget] = []
         self.last_selected_indexes: list[int] = []
         self.system_actions: dict[LaunchTile, str] = {}
-        self.clear_recently_played_confirm_timer = QTimer(self)
-        self.clear_recently_played_confirm_timer.setSingleShot(True)
-        self.clear_recently_played_confirm_timer.timeout.connect(
+        self.system_action_confirm_timer = QTimer(self)
+        self.system_action_confirm_timer.setSingleShot(True)
+        self.system_action_confirm_timer.timeout.connect(
             self._reset_system_action_confirmation
         )
         self.pending_system_action: str | None = None
@@ -397,13 +382,6 @@ class GameStation(QMainWindow):
             self._add_tile_row(self.favorites, insert_at=0, heading=self.favorites_heading)
         else:
             self.favorites_heading.hide()
-        if self.recently_played_limit:
-            self.recently_played_heading = self._section_heading("Recently Played", len(self.recently_played))
-            self._add_section_heading(self.recently_played_heading)
-            if self.recently_played:
-                self._add_tile_row(self.recently_played, insert_at=1)
-            else:
-                self.recently_played_heading.hide()
         for section in sections:
             if not section.tiles:
                 continue
@@ -415,7 +393,6 @@ class GameStation(QMainWindow):
             LaunchTile("Music Off", ""),
             LaunchTile("Next tune", ""),
             LaunchTile("Clear Favorites", ""),
-            LaunchTile("Clear Recently Played", ""),
             LaunchTile("Reload", ""),
             LaunchTile("Restart", "systemctl reboot"),
             LaunchTile("Poweroff", "systemctl poweroff"),
@@ -424,10 +401,9 @@ class GameStation(QMainWindow):
             self.system_tiles[0]: "musictoggle",
             self.system_tiles[1]: "nexttune",
             self.system_tiles[2]: "clear_favorites",
-            self.system_tiles[3]: "clear_recently_played",
-            self.system_tiles[4]: "reload",
-            self.system_tiles[5]: "reboot",
-            self.system_tiles[6]: "poweroff",
+            self.system_tiles[3]: "reload",
+            self.system_tiles[4]: "reboot",
+            self.system_tiles[5]: "poweroff",
         }
         system_heading = self._section_heading("System", len(self.system_tiles))
         self._add_section_heading(system_heading)
@@ -438,7 +414,6 @@ class GameStation(QMainWindow):
         self.music_toggle_button = system_buttons[0]
         self.next_tune_button = system_buttons[1]
         self.clear_favorites_button = system_buttons[2]
-        self.clear_recently_played_button = system_buttons[3]
 
         pending_warnings: list[str] = []
         if background is not None and background.suffix.lower() in VIDEO_SUFFIXES:
@@ -496,8 +471,6 @@ class GameStation(QMainWindow):
         for section in sections:
             for warning in section.warnings:
                 self.notify_warning(warning)
-        if self.recently_played_load_error is not None:
-            self.notify_warning(self.recently_played_load_error)
         if self.favorites_load_error is not None:
             self.notify_warning(self.favorites_load_error)
         for warning in pending_warnings:
@@ -740,8 +713,8 @@ class GameStation(QMainWindow):
     def _add_tile_row(
         self,
         tiles: list[LaunchTile],
+        heading: QWidget,
         insert_at: int | None = None,
-        heading: QWidget | None = None,
     ) -> list[QPushButton]:
         row_scroll = QScrollArea()
         row_scroll.setWidgetResizable(False)
@@ -764,13 +737,11 @@ class GameStation(QMainWindow):
         row_scroll.setWidget(row_host)
 
         if self.tile_layout == "vertical":
-            row_heading = heading if heading is not None else self.recently_played_heading
-            self.content_layout.addWidget(row_scroll, 1, self.section_columns[row_heading])
+            self.content_layout.addWidget(row_scroll, 1, self.section_columns[heading])
         elif insert_at is None:
             self.content_layout.addWidget(row_scroll)
         else:
-            row_heading = heading if heading is not None else self.recently_played_heading
-            self.content_layout.insertWidget(self.content_layout.indexOf(row_heading) + 1, row_scroll)
+            self.content_layout.insertWidget(self.content_layout.indexOf(heading) + 1, row_scroll)
 
         if insert_at is None:
             self.tile_row_scrolls.append(row_scroll)
@@ -778,65 +749,18 @@ class GameStation(QMainWindow):
             self.tile_row_headings.append(heading)
             self.last_selected_indexes.append(0)
         else:
-            row_index = 0 if insert_at == 0 else int(self.favorites_row_scroll is not None)
+            row_index = 0
             self.tile_row_scrolls.insert(row_index, row_scroll)
             self.tile_rows.insert(row_index, buttons)
-            self.tile_row_headings.insert(row_index, heading if heading is not None else self.recently_played_heading)
+            self.tile_row_headings.insert(row_index, heading)
             self.last_selected_indexes.insert(row_index, 0)
-            if insert_at == 0:
-                self.favorites_row_scroll = row_scroll
-            else:
-                self.recently_played_row_scroll = row_scroll
+            self.favorites_row_scroll = row_scroll
         if insert_at is None:
             self.tile_buttons.extend(buttons)
         else:
             button_index = sum(len(row) for row in self.tile_rows[:row_index])
             self.tile_buttons[button_index:button_index] = buttons
         return buttons
-
-    def _record_recently_played(self, tile: LaunchTile) -> None:
-        if not self.recently_played_limit:
-            return
-
-        identity = self._recently_played_identity(tile)
-        self.recently_played = [
-            tile,
-            *(
-                recently_played_tile for recently_played_tile in self.recently_played
-                if self._recently_played_identity(recently_played_tile) != identity
-            ),
-        ][:self.recently_played_limit]
-        try:
-            save_recently_played(self.recently_played_path, self.recently_played, self.recently_played_limit)
-        except (OSError, ValueError) as error:
-            self.notify_warning(f"Could not save recently played: {error}")
-
-        heading_count = self.recently_played_heading.findChild(QLabel, "sectionCount")
-        if heading_count is not None:
-            count = len(self.recently_played)
-            heading_count.setText(f"{count} {('title' if count == 1 else 'titles')}")
-
-        if self.recently_played_row_scroll is not None:
-            row_index = self.tile_row_scrolls.index(self.recently_played_row_scroll)
-            old_scroll = self.tile_row_scrolls.pop(row_index)
-            old_buttons = self.tile_rows.pop(row_index)
-            self.tile_row_headings.pop(row_index)
-            self.last_selected_indexes.pop(row_index)
-            self.content_layout.removeWidget(old_scroll)
-            for button in old_buttons:
-                self.tile_buttons.remove(button)
-                self.button_tiles.pop(button, None)
-            old_scroll.deleteLater()
-            self.recently_played_row_scroll = None
-
-        if self.recently_played:
-            self.recently_played_heading.show()
-            self._add_tile_row(self.recently_played, insert_at=1)
-            self._layout_tiles()
-
-    @staticmethod
-    def _recently_played_identity(tile: LaunchTile) -> tuple[str, str, str]:
-        return (tile.title, tile.command, str(tile.game) if tile.game is not None else "")
 
     def _toggle_focused_favorite(self) -> None:
         focused = self.focusWidget()
@@ -847,7 +771,7 @@ class GameStation(QMainWindow):
         if len(updated) == len(self.favorites):
             updated.append(tile)
         try:
-            save_favorites(self.recently_played_path, updated)
+            save_favorites(self.state_path, updated)
         except (OSError, ValueError) as error:
             self.notify_warning(f"Could not save favorites: {error}")
             return
@@ -921,7 +845,6 @@ class GameStation(QMainWindow):
             return
         original_title = {
             "clear_favorites": "Clear Favorites",
-            "clear_recently_played": "Clear Recently Played",
             "reload": "Reload",
             "reboot": "Restart",
             "poweroff": "Power Off",
@@ -930,38 +853,6 @@ class GameStation(QMainWindow):
             self._set_tile_title(self.pending_system_button, original_title)
         self.pending_system_action = None
         self.pending_system_button = None
-
-    def _reset_clear_recently_played_confirmation(self) -> None:
-        self._set_tile_title(self.clear_recently_played_button, "Clear Recently Played")
-
-    def _clear_recently_played(self) -> None:
-        try:
-            save_recently_played(self.recently_played_path, [])
-        except (OSError, ValueError) as error:
-            self.notify_error(f"Could not clear recently played: {error}")
-            return
-
-        self.recently_played = []
-        if self.recently_played_heading is not None:
-            self.recently_played_heading.hide()
-            count_label = self.recently_played_heading.findChild(QLabel, "sectionCount")
-            if count_label is not None:
-                count_label.setText("0 titles")
-
-        if self.recently_played_row_scroll is not None:
-            row_index = self.tile_row_scrolls.index(self.recently_played_row_scroll)
-            row_scroll = self.tile_row_scrolls.pop(row_index)
-            buttons = self.tile_rows.pop(row_index)
-            self.tile_row_headings.pop(row_index)
-            self.last_selected_indexes.pop(row_index)
-            self.content_layout.removeWidget(row_scroll)
-            row_scroll.hide()
-            for button in buttons:
-                self.tile_buttons.remove(button)
-                self.button_tiles.pop(button, None)
-            row_scroll.deleteLater()
-            self.recently_played_row_scroll = None
-        QTimer.singleShot(0, self._center_focused_section)
 
     def start_music(self) -> None:
         if self.music_player is None or not self.music_tracks:
@@ -1270,14 +1161,6 @@ class GameStation(QMainWindow):
         if system_action is not None:
             self._confirm_system_action(system_action, source_button)
             return
-        selected_from_recently_played = bool(
-            self.recently_played_row_scroll is not None
-            and self.tile_rows
-            and source_button in self.tile_rows[self.tile_row_scrolls.index(self.recently_played_row_scroll)]
-        )
-        self._record_recently_played(tile)
-        if selected_from_recently_played and self.tile_rows:
-            source_button = self.tile_rows[self.tile_row_scrolls.index(self.recently_played_row_scroll)][0]
         try:
             executable, arguments = tile.command_parts()
         except ValueError as error:
@@ -1317,29 +1200,26 @@ class GameStation(QMainWindow):
             self.next_music_track()
             return
 
-        if action in ("clear_favorites", "clear_recently_played", "reload", "reboot", "poweroff"):
+        if action in ("clear_favorites", "reload", "reboot", "poweroff"):
             if source_button is None:
                 return
 
             if (
-                self.clear_recently_played_confirm_timer.isActive()
+                self.system_action_confirm_timer.isActive()
                 and self.pending_system_action == action
             ):
-                self.clear_recently_played_confirm_timer.stop()
+                self.system_action_confirm_timer.stop()
                 self.pending_system_action = None
                 self.pending_system_button = None
                 if action == "clear_favorites":
                     try:
-                        save_favorites(self.recently_played_path, [])
+                        save_favorites(self.state_path, [])
                     except (OSError, ValueError) as error:
                         self.notify_error(f"Could not clear favorites: {error}")
                     else:
                         self.favorites = []
                         self._refresh_favorites()
                     self._set_tile_title(self.clear_favorites_button, "Clear Favorites")
-                elif action == "clear_recently_played":
-                    self._clear_recently_played()
-                    self._reset_clear_recently_played_confirmation()
                 elif action == "reload":
                     os.execv(sys.executable, [sys.executable, *sys.argv])
                 else:
@@ -1350,7 +1230,7 @@ class GameStation(QMainWindow):
             self._set_tile_title(source_button, "Confirm")
             self.pending_system_action = action
             self.pending_system_button = source_button
-            self.clear_recently_played_confirm_timer.start(5000)
+            self.system_action_confirm_timer.start(5000)
             return
 
     def _execute_system_action(
@@ -1524,7 +1404,6 @@ def main() -> int:
     boot_screen.showFullScreen()
     QApplication.processEvents()
     startup_errors: list[str] = []
-    startup_warnings: list[str] = []
     try:
         sections = load_sections(arguments.config)
     except (OSError, ValueError) as error:
@@ -1535,11 +1414,6 @@ def main() -> int:
     except (OSError, ValueError) as error:
         background = None
         startup_errors.append(f"Background configuration error: {error}")
-    try:
-        recently_played_limit = load_recently_played_limit(arguments.config, startup_warnings.append)
-    except (OSError, ValueError) as error:
-        recently_played_limit = 0
-        startup_errors.append(f"Recently Played configuration error: {error}")
     try:
         layout = load_layout(arguments.config)
     except (OSError, ValueError) as error:
@@ -1561,7 +1435,6 @@ def main() -> int:
         window = GameStation(
             sections,
             background,
-            recently_played_limit,
             Path(__file__).with_name("state.json"),
             music,
             boot_screen,
@@ -1573,7 +1446,6 @@ def main() -> int:
         startup_errors.append(f"Background error: {error}")
         window = GameStation(
             sections,
-            recently_played_limit=recently_played_limit,
             music=music,
             boot_screen=boot_screen,
             layout=layout,
@@ -1583,8 +1455,6 @@ def main() -> int:
     window.start_music()
     for error in startup_errors:
         window.notify_error(error)
-    for warning in startup_warnings:
-        window.notify_warning(warning)
     return app.exec()
 
 

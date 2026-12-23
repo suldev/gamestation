@@ -5,13 +5,10 @@ import pytest
 from launcher import (
     LaunchTile,
     load_background,
-    load_recently_played,
-    load_recently_played_limit,
     load_layout,
     load_music,
     load_music_selection,
     load_sections,
-    save_recently_played,
 )
 
 
@@ -142,32 +139,6 @@ def test_directory_section_requires_directory_key(tmp_path: Path) -> None:
         load_sections(config)
 
 
-def test_recently_played_setting_defaults_to_disabled(tmp_path: Path) -> None:
-    config = tmp_path / "config.yaml"
-    config.write_text("general:\n  background: /wallpaper.png\n", encoding="utf-8")
-    assert load_recently_played_limit(config) == 0
-
-
-@pytest.mark.parametrize(("value", "expected"), [(20, 20), (1, 1), (100, 100), (101, 100), (0, 0), (-5, 0)])
-def test_recently_played_setting_is_clamped(tmp_path: Path, value: int, expected: int) -> None:
-    config = tmp_path / "config.yaml"
-    config.write_text(f"general:\n  recently_played: {value}\n", encoding="utf-8")
-    warnings = []
-    assert load_recently_played_limit(config, warnings.append) == expected
-    if value > 100:
-        assert warnings == ["Recently Played limit exceeds 100; using 100 instead."]
-    else:
-        assert warnings == []
-
-
-@pytest.mark.parametrize("value", ["invalid", "true", "1.5"])
-def test_recently_played_setting_requires_an_integer(tmp_path: Path, value: str) -> None:
-    config = tmp_path / "config.yaml"
-    config.write_text(f"general:\n  recently_played: {value}\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="general.recently_played"):
-        load_recently_played_limit(config)
-
-
 def test_layout_defaults_to_horizontal_and_validates_values(tmp_path: Path) -> None:
     config = tmp_path / "config.yaml"
     config.write_text("general: {}\n", encoding="utf-8")
@@ -181,56 +152,16 @@ def test_layout_defaults_to_horizontal_and_validates_values(tmp_path: Path) -> N
         load_layout(config)
 
 
-def test_recently_played_persist_with_twenty_tile_limit(tmp_path: Path) -> None:
-    recently_played_path = tmp_path / "state.json"
-    selected_tiles = [
-        LaunchTile(f"Game {index}", "/usr/bin/player $file", tmp_path / f"{index}.rom")
-        for index in range(25)
-    ]
-
-    save_recently_played(recently_played_path, selected_tiles)
-    recently_played = load_recently_played(recently_played_path)
-
-    assert len(recently_played) == 20
-    assert recently_played[0] == selected_tiles[0]
-    assert recently_played[-1] == selected_tiles[19]
-
-
-@pytest.mark.parametrize("limit", [1, 5, 25, 100])
-def test_recently_played_persist_with_configured_limit(tmp_path: Path, limit: int) -> None:
-    state_path = tmp_path / "state.json"
-    selected_tiles = [LaunchTile(f"Game {index}", f"game-{index}") for index in range(105)]
-    save_recently_played(state_path, selected_tiles, limit)
-    assert load_recently_played(state_path, limit) == selected_tiles[:limit]
-
-
-def test_favorites_and_recent_history_share_state(tmp_path: Path) -> None:
-    import json
+def test_favorites_persist_in_state_file(tmp_path: Path) -> None:
     from launcher import load_favorites, save_favorites
 
     state_path = tmp_path / "state.json"
-    state_path.write_text(json.dumps([{"title": "Old", "command": "old", "game": None}]))
-    favorite = LaunchTile("Favorite", "favorite")
-    recent = LaunchTile("Recent", "recent")
+    assert load_favorites(state_path) == []
+    favorite = LaunchTile("Favorite", "favorite", tmp_path / "game.rom")
     save_favorites(state_path, [favorite])
-    assert load_recently_played(state_path) == [LaunchTile("Old", "old")]
-    save_recently_played(state_path, [recent])
     assert load_favorites(state_path) == [favorite]
-    assert load_recently_played(state_path) == [recent]
     save_favorites(state_path, [])
-    assert load_recently_played(state_path) == [recent]
-
-
-def test_missing_state_does_not_migrate_legacy_history(tmp_path: Path) -> None:
-    legacy_path = tmp_path / "favorites.json"
-    state_path = tmp_path / "state.json"
-    legacy_tile = LaunchTile("Old game", "game")
-    save_recently_played(legacy_path, [legacy_tile])
-
-    assert load_recently_played(state_path) == []
-    assert not state_path.exists()
-    assert load_recently_played(legacy_path) == [legacy_tile]
-    assert legacy_path.exists()
+    assert load_favorites(state_path) == []
 
 
 def test_music_is_optional_and_randomly_selects_an_mp3(
