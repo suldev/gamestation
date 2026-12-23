@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-VERSION = "0.1"
+VERSION = "0.2"
 
 import argparse
 import os
@@ -241,7 +241,7 @@ class BootScreen(QWidget):
         self.message.setText(text)
         QApplication.processEvents()
     
-    def finalize(self) -> None:
+    def finalize(self) -> QPropertyAnimation:
         self.message.setText(random.choice(MOTDS))
         effect = QGraphicsOpacityEffect(self.message)
         self.message.setGraphicsEffect(effect)
@@ -251,8 +251,8 @@ class BootScreen(QWidget):
         fade.setStartValue(0.0)
         fade.setEndValue(1.0)
         fade.setEasingCurve(QEasingCurve.Type.InOutQuad)
-        QApplication.processEvents()
         fade.start()
+        return fade
 
 class _NotificationToast(QFrame):
     def __init__(self, message: str, level: str, parent: QWidget) -> None:
@@ -468,7 +468,7 @@ class GameStation(QMainWindow):
             background_layer = self._create_video_background(background, pending_warnings)
         self.video_background = background_layer if isinstance(background_layer, VideoBackground) else None
         if self.boot_screen is not None:
-            self.boot_screen.finalize()
+            self.boot_screen.show_message("Loading")
 
         if self.tile_layout == "horizontal":
             content_layout.addStretch(1)
@@ -1448,6 +1448,8 @@ class _StartupHandoff(QObject):
         self.window = window
         self.boot_screen = boot_screen
         self.painted = False
+        self.video_timed_out = False
+        self.motd_started = False
         self.transition_started = False
         self.finished = False
         self.overlay: QLabel | None = QLabel(window)
@@ -1463,7 +1465,12 @@ class _StartupHandoff(QObject):
         self.video = window.video_background
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
-        self.timer.timeout.connect(self._finish)
+        self.timer.timeout.connect(self._video_timeout)
+        self.motd_timer = QTimer(self)
+        self.motd_timer.setSingleShot(True)
+        self.motd_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.motd_timer.setInterval(2000)
+        self.motd_timer.timeout.connect(self._finish)
         window.centralWidget().installEventFilter(self)
         window.installEventFilter(self)
         if self.video is not None:
@@ -1489,18 +1496,34 @@ class _StartupHandoff(QObject):
     def _frame_changed(self, frame: QVideoFrame) -> None:
         self._try_finish()
 
+    def _video_timeout(self) -> None:
+        self.video_timed_out = True
+        self._try_finish()
+
     def _try_finish(self) -> None:
-        if self.painted and (self.video is None or not self.video.frame.isNull()):
-            QTimer.singleShot(0, self._finish)
+        if (
+            not self.motd_started
+            and self.painted
+            and (self.video is None or self.video_timed_out or not self.video.frame.isNull())
+        ):
+            QTimer.singleShot(0, self._show_motd)
+
+    def _show_motd(self) -> None:
+        if self.motd_started:
+            return
+        self.motd_started = True
+        self.timer.stop()
+        if self.video is not None:
+            self.video.sink.videoFrameChanged.disconnect(self._frame_changed)
+        self.window._center_focused_section()
+        self.message_fade = self.boot_screen.finalize()
+        self.message_fade.finished.connect(self.motd_timer.start)
 
     def _finish(self) -> None:
         if self.transition_started:
             return
         self.transition_started = True
-        self.timer.stop()
-        if self.video is not None:
-            self.video.sink.videoFrameChanged.disconnect(self._frame_changed)
-        self.window._center_focused_section()
+        self.overlay.setPixmap(self.boot_screen.grab())
         self.overlay.raise_()
         self.overlay.repaint()
         self.boot_screen.close()

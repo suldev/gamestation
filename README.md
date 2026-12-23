@@ -97,6 +97,9 @@ python main.py
 
 Press Escape to exit fullscreen.
 
+During startup, the boot screen shows loading progress, then displays a message
+for two seconds once the layout is ready before fading into the launcher.
+
 Press `F` or the controller's X button on a selected game or application tile
 to add or remove it from Favorites. Favorites are stored in `state.json`, and
 the System section can clear them after confirmation.
