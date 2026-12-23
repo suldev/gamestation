@@ -129,7 +129,10 @@ ascending filename order and `list` rows to the order in the configuration.
 
 ## Test
 
+Install the production and test dependencies before running the tests:
+
 ```sh
+pip install -r requirements-test.txt
 QT_QPA_PLATFORM=offscreen & #optional
 python -m pytest -q
 ```
