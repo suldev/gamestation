@@ -169,10 +169,34 @@ def test_show_recently_played_defaults_to_off_and_validates_values(tmp_path: Pat
         config.write_text(f"general:\n  show_recently_played: {value}\n", encoding="utf-8")
         assert load_show_recently_played(config) == expected
 
-    for value in ("true", "sometimes"):
+    for value in ("true", "false", "sometimes"):
         config.write_text(f"general:\n  show_recently_played: {value}\n", encoding="utf-8")
         with pytest.raises(ValueError, match="general.show_recently_played"):
             load_show_recently_played(config)
+
+
+def test_rows_may_override_show_recently_played(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    row = "  title: Row\n  type: list\n  entries: []\n"
+    config.write_text(
+        f"first:\n{row}  show_recently_played: timed\n"
+        f"second:\n{row}  show_recently_played: off\n"
+        f"third:\n{row}",
+        encoding="utf-8",
+    )
+    assert [section.show_recently_played for section in load_sections(config)] == [
+        "timed", "off", None,
+    ]
+
+    config.write_text(f"first:\n{row}  show_recently_played: true\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="first.show_recently_played"):
+        load_sections(config)
+
+    config.write_text(
+        f"general:\n  show_recently_played: true\nfirst:\n{row}", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="general.show_recently_played"):
+        load_sections(config)
 
 
 def test_play_time_accumulates_per_game_until_reset(tmp_path: Path) -> None:

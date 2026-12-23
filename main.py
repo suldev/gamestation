@@ -39,6 +39,7 @@ from launcher import (
     cached_background_path,
     clear_recently_played,
     even_size,
+    is_same_tile,
     load_background,
     load_favorites,
     load_layout,
@@ -368,15 +369,24 @@ class GameStation(QMainWindow):
             self.favorites_load_error = f"Could not load favorites: {error}"
         recently_played: dict[str, list[LaunchTile]] = {}
         play_times: list[tuple[LaunchTile, float]] = []
-        self.recently_played_load_error: str | None = None
-        try:
-            if self.show_recently_played == "latest":
+        self.recently_played_load_errors: list[str] = []
+        modes = {
+            section.show_recently_played or self.show_recently_played
+            for section in sections
+            if section.tiles
+        }
+        if "latest" in modes:
+            try:
                 recently_played = load_recently_played(self.state_path)
-            elif self.show_recently_played == "timed":
+            except (OSError, ValueError) as error:
+                self.recently_played_load_errors.append(f"Could not load recently played: {error}")
+        if "timed" in modes:
+            try:
                 play_times = load_play_times(self.state_path)
-        except (OSError, ValueError) as error:
-            self.recently_played_load_error = f"Could not load recently played: {error}"
+            except (OSError, ValueError) as error:
+                self.recently_played_load_errors.append(f"Could not load play times: {error}")
         self.column_keys: dict[QPushButton, str] = {}
+        self.column_modes: dict[QPushButton, str] = {}
         self.default_column_orders: list[list[QPushButton]] = []
 
         self.boot_screen = boot_screen
@@ -414,11 +424,13 @@ class GameStation(QMainWindow):
             buttons = self._add_tile_row(section.tiles, heading=heading)
             self.default_column_orders.append(list(buttons))
             self.column_keys.update((button, key) for button in buttons)
-            if self.show_recently_played == "timed":
-                ordered = order_by_play_time(section.tiles, play_times)
-            else:
-                ordered = order_by_recently_played(section.tiles, recently_played.get(key, []))
-            self._order_column(buttons, ordered)
+            mode = section.show_recently_played or self.show_recently_played
+            self.column_modes.update((button, mode) for button in buttons)
+            if mode == "timed":
+                self._order_column(buttons, order_by_play_time(section.tiles, play_times))
+            elif mode == "latest":
+                recent = recently_played.get(key, [])
+                self._order_column(buttons, order_by_recently_played(section.tiles, recent))
             # Entering the row starts at its first tile, not the configured first one.
             self.last_selected_indexes[-1] = 0
 
@@ -509,8 +521,8 @@ class GameStation(QMainWindow):
                 self.notify_warning(warning)
         if self.favorites_load_error is not None:
             self.notify_warning(self.favorites_load_error)
-        if self.recently_played_load_error is not None:
-            self.notify_warning(self.recently_played_load_error)
+        for message in self.recently_played_load_errors:
+            self.notify_warning(message)
         for warning in pending_warnings:
             self.notify_warning(warning)
 
@@ -833,8 +845,20 @@ class GameStation(QMainWindow):
             self.notify_warning(f"Could not save play time: {error}")
             return
         for buttons in self.default_column_orders:
+            if self.column_modes[buttons[0]] != "timed":
+                continue
             tiles = [self.button_tiles[button] for button in buttons]
             self._order_column(buttons, order_by_play_time(tiles, play_times))
+
+    def _is_timed(self, tile: LaunchTile) -> bool:
+        # A game in any timed column counts, wherever it was launched from.
+        modes = {
+            mode
+            for button, mode in self.column_modes.items()
+            if is_same_tile(self.button_tiles[button], tile)
+        }
+        # A favorite that is no longer in any column follows the general setting.
+        return "timed" in modes if modes else self.show_recently_played == "timed"
 
     def _move_to_first_in_column(self, tile: LaunchTile, button: QPushButton) -> None:
         try:
@@ -1249,7 +1273,7 @@ class GameStation(QMainWindow):
         if system_action is not None:
             self._confirm_system_action(system_action, source_button)
             return
-        if self.show_recently_played == "latest" and source_button in self.column_keys:
+        if self.column_modes.get(source_button) == "latest":
             self._move_to_first_in_column(tile, source_button)
         try:
             executable, arguments = tile.command_parts()
@@ -1268,7 +1292,7 @@ class GameStation(QMainWindow):
         self.game_process.setArguments(arguments)
         self.game_process.setProcessChannelMode(QProcess.ProcessChannelMode.ForwardedChannels)
         self._set_child_process_input_blocked(True)
-        if self.show_recently_played == "timed":
+        if self._is_timed(tile):
             self.play_session = (tile, time.monotonic())
         self.game_process.start()
         print(f"running {shlex.join([executable, *arguments])}", flush=True)
@@ -1530,9 +1554,9 @@ def main() -> int:
         startup_errors.append(f"Layout configuration error: {error}")
     try:
         show_recently_played = load_show_recently_played(arguments.config)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError):
+        # load_sections fails on the same problem and reports it.
         show_recently_played = "off"
-        startup_errors.append(f"Recently played configuration error: {error}")
     try:
         music_selection = load_music_selection(arguments.config)
         music_tracks = list(music_selection.tracks)

@@ -9,6 +9,7 @@ from launcher import (
     LaunchTile,
     TileSection,
     load_favorites,
+    load_play_times,
     load_recently_played,
     record_recently_played,
     save_favorites,
@@ -223,6 +224,54 @@ def test_timed_mode_sorts_by_total_play_time(app, monkeypatch, tmp_path, layout)
 
     window = open_window()
     assert titles(window, 1) == ["two", "three", "one"]
+    window.close()
+
+
+@pytest.mark.parametrize("general", ["off", "latest", "timed"])
+def test_row_setting_overrides_general(app, monkeypatch, tmp_path, general):
+    monkeypatch.setattr(GameStation, "_start_controller_input", lambda self: None)
+    monkeypatch.setattr("main.shutil.which", lambda name: name)
+    clock = [0.0]
+    monkeypatch.setattr("main.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    state_path = tmp_path / "state.json"
+    modes = ["latest", "timed", "off", None]
+    sections = [
+        TileSection(
+            str(mode),
+            [LaunchTile(f"{mode} {index}", f"{mode}-{index}") for index in range(2)],
+            key=str(mode),
+            show_recently_played=mode,
+        )
+        for mode in modes
+    ]
+
+    def open_window():
+        window = GameStation(sections, state_path=state_path, show_recently_played=general)
+        monkeypatch.setattr(window.game_process, "start", lambda: None)
+        return window
+
+    def moved(window):
+        return [window.button_tiles[row[0]] == section.tiles[1]
+                for row, section in zip(window.tile_rows, sections)]
+
+    window = open_window()
+    for row in list(window.tile_rows[:4]):
+        row[1].click()
+        clock[0] += 10
+        window._restore_after_game(0, QProcess.ExitStatus.NormalExit)
+
+    inherited = general != "off"
+    assert moved(window) == [True, True, False, inherited]
+    assert list(load_recently_played(state_path)) == (
+        ["latest", "None"] if general == "latest" else ["latest"]
+    )
+    assert [tile for tile, _ in load_play_times(state_path)] == (
+        [sections[1].tiles[1], sections[3].tiles[1]] if general == "timed" else [sections[1].tiles[1]]
+    )
+    window.close()
+
+    window = open_window()
+    assert moved(window) == [True, True, False, inherited]
     window.close()
 
 

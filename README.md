@@ -40,7 +40,7 @@ All `general` settings are optional; the entire mapping may be omitted.
 | --- | --- | --- |
 | `background` | No background | Absolute path to a PNG, JPG, JPEG, MP4, MOV, AVI, or WEBM file. Videos play silently and loop. Video support depends on the available Qt multimedia codecs. |
 | `layout` | `horizontal` | Set to `vertical` to show shorter tiles in vertical lists, with section titles above side-by-side lists. Use Up/Down to move between tiles and Left/Right to switch sections; horizontal layout uses the opposite directions. The active section is centered horizontally in vertical layout and aligned at the top in horizontal layout. |
-| `show_recently_played` | `off` | `latest`, `timed`, or `off`. `latest` moves a clicked tile to the first position of its column (row in horizontal layout). `timed` sorts each column by total play time, most played first. Favorites and System are not reordered. See [Recently played](#recently-played). |
+| `show_recently_played` | `off` | `latest`, `timed`, or `off`. `latest` moves a clicked tile to the first position of its column (row in horizontal layout). `timed` sorts each column by total play time, most played first. Favorites and System are not reordered. A row can override this; see [Rows](#rows) and [Recently played](#recently-played). |
 | `music` | Empty (disabled) | Absolute path to a directory of music files. Supported extensions are MP3, OGG, WAV, FLAC, M4A, AAC, and OPUS. Files are found in the directory itself, not recursively; a missing directory or one without supported files is ignored. |
 | `play` | `single` | With a valid music directory, `single` chooses one random track and loops it; `shuffle` plays the tracks in a random order and repeats the playlist; a music filename selects that file and loops it. A missing named file produces a warning and falls back to a random track, if available. |
 
@@ -48,6 +48,23 @@ All `general` settings are optional; the entire mapping may be omitted.
 
 Every row requires a non-empty `title` and a `type` of `directory` or `list`.
 Neither has a default.
+
+Any row may also set `show_recently_played` to `latest`, `timed`, or `off`,
+which overrides `general.show_recently_played` for that row. Without it, the row
+uses the general setting. An invalid value, here or in `general`, is a
+configuration error and no rows are loaded.
+
+```yaml
+general:
+  show_recently_played: latest
+services:
+  title: Services
+  type: list
+  show_recently_played: off
+  entries:
+    - title: Steam
+      exec: /usr/bin/steam -tenfoot
+```
 
 A `directory` row accepts:
 
@@ -95,15 +112,17 @@ With `latest`, the order is stored per row, under the row's configuration key
 changing its `title` does not.
 
 With `timed`, a total is stored for each game, measured while its launch command
-is running, including launches from Favorites. Columns are re-sorted when the
-game exits. A command that hands off to another program and exits immediately
-only counts the time until it exits. A session is not saved if GameStation is
-closed or the system shuts down while the game is running. Tiles with no play
-time follow the played ones in their original order.
+is running. It is counted if the game is in any `timed` row, including when
+launched from Favorites or another row. A favorite that is no longer in any row
+follows the general setting. Rows are re-sorted when the game exits. A command
+that hands off to another program and exits immediately only counts the time
+until it exits. A session is not saved if GameStation is closed or the system
+shuts down while the game is running. Tiles with no play time follow the played
+ones in their original order.
 
 **Reset Recently Played**, in the System section, clears the history of both
-modes after confirmation, even when the option is `off`. Directory rows return
-to ascending filename order and `list` rows to the order in the configuration.
+modes after confirmation, whatever the settings are. Directory rows return to
+ascending filename order and `list` rows to the order in the configuration.
 
 ## Test
 

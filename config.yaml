@@ -12,6 +12,7 @@ directory1:
   extensions:
     - txt
     - zip
+  # show_recently_played: latest # Optional, overrides general
 directory2:
   title: "Directory 2"
   type: directory

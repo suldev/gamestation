@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import shlex
 import shutil
 import subprocess
@@ -50,19 +51,29 @@ class TileSection:
     tiles: list[LaunchTile]
     warnings: tuple[str, ...] = ()
     key: str = ""
+    show_recently_played: str | None = None
+
+
+def _parse_recently_played_mode(value: Any, node_name: str) -> str:
+    if value not in ("latest", "timed", "off"):
+        raise ValueError(
+            f"'{node_name}.show_recently_played' must be 'latest', 'timed', or 'off'"
+        )
+    return value
 
 
 def load_show_recently_played(config_path: str | Path) -> str:
     general = _load_config(config_path).get("general", {})
     if not isinstance(general, dict):
         raise ValueError("'general' must be a mapping")
-    value = general.get("show_recently_played", "off")
-    # YAML reads an unquoted off as the boolean False.
-    if value is False:
-        return "off"
-    if value not in ("latest", "timed", "off"):
-        raise ValueError("'general.show_recently_played' must be 'latest', 'timed', or 'off'")
-    return value
+    return _parse_recently_played_mode(general.get("show_recently_played", "off"), "general")
+
+
+def _section_recently_played_mode(settings: dict[str, Any], node_name: str) -> str | None:
+    """The node's own mode, or None to use the general setting."""
+    if "show_recently_played" not in settings:
+        return None
+    return _parse_recently_played_mode(settings["show_recently_played"], node_name)
 
 
 def load_layout(config_path: str | Path) -> str:
@@ -195,6 +206,10 @@ def _tile_identity(tile: LaunchTile) -> tuple[str, ...]:
     if tile.game is not None:
         return (str(tile.game),)
     return (tile.title, tile.command)
+
+
+def is_same_tile(first: LaunchTile, second: LaunchTile) -> bool:
+    return _tile_identity(first) == _tile_identity(second)
 
 
 def load_recently_played(state_path: str | Path) -> dict[str, list[LaunchTile]]:
@@ -373,6 +388,10 @@ def rescale_video_arguments(
 def load_sections(config_path: str | Path) -> list[TileSection]:
     path = Path(config_path)
     config = _load_config(path)
+    general = config.get("general", {})
+    # A non-mapping 'general' is reported by the loaders for its other settings.
+    if isinstance(general, dict):
+        _section_recently_played_mode(general, "general")
     if "local" in config or "apps" in config:
         return _load_legacy_sections(config)
 
@@ -389,6 +408,7 @@ def load_sections(config_path: str | Path) -> list[TileSection]:
             raise ValueError(f"'{node_name}.title' must be a non-empty string")
         if not isinstance(section_type, str) or section_type not in {"directory", "list"}:
             raise ValueError(f"'{node_name}.type' must be 'directory' or 'list'")
+        recently_played_mode = _section_recently_played_mode(settings, node_name)
 
         if section_type == "directory":
             directory_value = settings.get("directory")
@@ -459,15 +479,30 @@ def load_sections(config_path: str | Path) -> list[TileSection]:
                 tiles,
                 warnings if section_type == "directory" else (),
                 key=str(node_name),
+                show_recently_played=recently_played_mode,
             )
         )
 
     return sections
 
 
+class _ConfigLoader(yaml.SafeLoader):
+    """SafeLoader that reads only true/false as booleans, so 'off' stays a string."""
+
+
+_BOOL_TAG = "tag:yaml.org,2002:bool"
+_ConfigLoader.yaml_implicit_resolvers = {
+    first: [(tag, pattern) for tag, pattern in resolvers if tag != _BOOL_TAG]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+_ConfigLoader.add_implicit_resolver(
+    _BOOL_TAG, re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"), list("tTfF")
+)
+
+
 def _load_config(config_path: str | Path) -> dict[str, Any]:
     with Path(config_path).open("r", encoding="utf-8") as config_file:
-        config: Any = yaml.safe_load(config_file)
+        config: Any = yaml.load(config_file, Loader=_ConfigLoader)
     if not isinstance(config, dict):
         raise ValueError("The config root must be a mapping")
     return config
@@ -517,6 +552,7 @@ def _load_legacy_sections(config: dict[str, Any]) -> list[TileSection]:
                     for file_path in games
                 ],
                 key=f"local.{folder}",
+                show_recently_played=_section_recently_played_mode(settings, f"local.{folder}"),
             )
         )
 
