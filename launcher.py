@@ -49,6 +49,20 @@ class TileSection:
     title: str
     tiles: list[LaunchTile]
     warnings: tuple[str, ...] = ()
+    key: str = ""
+
+
+def load_show_recently_played(config_path: str | Path) -> str:
+    general = _load_config(config_path).get("general", {})
+    if not isinstance(general, dict):
+        raise ValueError("'general' must be a mapping")
+    value = general.get("show_recently_played", "off")
+    # YAML reads an unquoted off as the boolean False.
+    if value is False:
+        return "off"
+    if value not in ("latest", "timed", "off"):
+        raise ValueError("'general.show_recently_played' must be 'latest', 'timed', or 'off'")
+    return value
 
 
 def load_layout(config_path: str | Path) -> str:
@@ -122,8 +136,7 @@ def _load_state(path: Path) -> dict[str, Any]:
     return data
 
 
-def _load_state_tiles(path: str | Path, key: str) -> list[LaunchTile]:
-    data = _load_state(Path(path)).get(key, [])
+def _parse_state_tiles(data: Any, key: str) -> list[LaunchTile]:
     if not isinstance(data, list):
         raise ValueError(f"State {key} must contain a JSON list")
 
@@ -145,20 +158,18 @@ def _load_state_tiles(path: str | Path, key: str) -> list[LaunchTile]:
 
 
 def load_favorites(state_path: str | Path) -> list[LaunchTile]:
-    return _load_state_tiles(state_path, "favorites")
+    return _parse_state_tiles(_load_state(Path(state_path)).get("favorites", []), "favorites")
 
 
-def _save_state_tiles(path: str | Path, key: str, tiles: list[LaunchTile]) -> None:
-    path = Path(path)
-    state = _load_state(path)
-    state[key] = [
-        {
-            "title": tile.title,
-            "command": tile.command,
-            "game": str(tile.game) if tile.game is not None else None,
-        }
-        for tile in tiles
-    ]
+def _state_entry(tile: LaunchTile) -> dict[str, str | None]:
+    return {
+        "title": tile.title,
+        "command": tile.command,
+        "game": str(tile.game) if tile.game is not None else None,
+    }
+
+
+def _write_state(path: Path, state: dict[str, Any]) -> None:
     path.write_text(
         json.dumps(state, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
@@ -166,7 +177,103 @@ def _save_state_tiles(path: str | Path, key: str, tiles: list[LaunchTile]) -> No
 
 
 def save_favorites(state_path: str | Path, tiles: list[LaunchTile]) -> None:
-    _save_state_tiles(state_path, "favorites", tiles)
+    path = Path(state_path)
+    state = _load_state(path)
+    state["favorites"] = [_state_entry(tile) for tile in tiles]
+    _write_state(path, state)
+
+
+def _recently_played_columns(state: dict[str, Any]) -> dict[str, Any]:
+    columns = state.get("recently_played", {})
+    if not isinstance(columns, dict):
+        raise ValueError("State recently_played must contain a JSON object")
+    return columns
+
+
+def _tile_identity(tile: LaunchTile) -> tuple[str, ...]:
+    # A game keeps its place when its exec command or title changes.
+    if tile.game is not None:
+        return (str(tile.game),)
+    return (tile.title, tile.command)
+
+
+def load_recently_played(state_path: str | Path) -> dict[str, list[LaunchTile]]:
+    """Recently played tiles for each column key, most recent first."""
+    columns = _recently_played_columns(_load_state(Path(state_path)))
+    return {
+        column: _parse_state_tiles(entries, f"recently_played.{column}")
+        for column, entries in columns.items()
+    }
+
+
+def record_recently_played(state_path: str | Path, column: str, tile: LaunchTile) -> None:
+    path = Path(state_path)
+    state = _load_state(path)
+    columns = _recently_played_columns(state)
+    entries = columns.get(column, [])
+    parsed = _parse_state_tiles(entries, f"recently_played.{column}")
+    columns[column] = [_state_entry(tile)] + [
+        entry
+        for entry, played in zip(entries, parsed)
+        if _tile_identity(played) != _tile_identity(tile)
+    ]
+    state["recently_played"] = columns
+    _write_state(path, state)
+
+
+def _parse_play_times(entries: Any) -> list[tuple[LaunchTile, float]]:
+    tiles = _parse_state_tiles(entries, "play_time")
+    seconds = [entry.get("seconds") for entry in entries]
+    if not all(type(value) in (int, float) for value in seconds):
+        raise ValueError("State play_time entries require a seconds number")
+    return list(zip(tiles, seconds))
+
+
+def load_play_times(state_path: str | Path) -> list[tuple[LaunchTile, float]]:
+    """Each played tile with its total play time in seconds."""
+    return _parse_play_times(_load_state(Path(state_path)).get("play_time", []))
+
+
+def add_play_time(state_path: str | Path, tile: LaunchTile, seconds: float) -> None:
+    path = Path(state_path)
+    state = _load_state(path)
+    entries = state.get("play_time", [])
+    for entry, (played, total) in zip(entries, _parse_play_times(entries)):
+        if _tile_identity(played) == _tile_identity(tile):
+            entry.update(_state_entry(tile), seconds=round(total + seconds, 3))
+            break
+    else:
+        entries.append({**_state_entry(tile), "seconds": round(seconds, 3)})
+    state["play_time"] = entries
+    _write_state(path, state)
+
+
+def clear_recently_played(state_path: str | Path) -> None:
+    path = Path(state_path)
+    state = _load_state(path)
+    keys = [key for key in ("recently_played", "play_time") if key in state]
+    if keys:
+        for key in keys:
+            del state[key]
+        _write_state(path, state)
+
+
+def order_by_recently_played(
+    tiles: list[LaunchTile], recent: list[LaunchTile]
+) -> list[LaunchTile]:
+    """Recently played tiles first; all other tiles keep their original order."""
+    ranks: dict[tuple[str, ...], int] = {}
+    for rank, tile in enumerate(recent):
+        ranks.setdefault(_tile_identity(tile), rank)
+    return sorted(tiles, key=lambda tile: ranks.get(_tile_identity(tile), len(recent)))
+
+
+def order_by_play_time(
+    tiles: list[LaunchTile], played: list[tuple[LaunchTile, float]]
+) -> list[LaunchTile]:
+    """Most played tiles first; ties and unplayed tiles keep their original order."""
+    totals = {_tile_identity(tile): seconds for tile, seconds in played}
+    return sorted(tiles, key=lambda tile: -totals.get(_tile_identity(tile), 0))
 
 
 def load_background(config_path: str | Path) -> Path | None:
@@ -347,7 +454,12 @@ def load_sections(config_path: str | Path) -> list[TileSection]:
                 tiles.append(LaunchTile(tile_title, command))
 
         sections.append(
-            TileSection(title, tiles, warnings if section_type == "directory" else ())
+            TileSection(
+                title,
+                tiles,
+                warnings if section_type == "directory" else (),
+                key=str(node_name),
+            )
         )
 
     return sections
@@ -404,6 +516,7 @@ def _load_legacy_sections(config: dict[str, Any]) -> list[TileSection]:
                     LaunchTile(generate_title(file_path.name), command, file_path.resolve())
                     for file_path in games
                 ],
+                key=f"local.{folder}",
             )
         )
 
@@ -419,7 +532,7 @@ def _load_legacy_sections(config: dict[str, Any]) -> list[TileSection]:
             raise ValueError(f"'apps.{name}.exec' must be a non-empty string")
         app_tiles.append(LaunchTile(str(settings.get("title", name)), command))
     if app_tiles:
-        sections.append(TileSection("Applications", app_tiles))
+        sections.append(TileSection("Applications", app_tiles, key="apps"))
 
     return sections
 

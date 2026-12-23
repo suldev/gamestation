@@ -35,17 +35,25 @@ from launcher import (
     VIDEO_SUFFIXES,
     LaunchTile,
     TileSection,
+    add_play_time,
     cached_background_path,
+    clear_recently_played,
     even_size,
     load_background,
     load_favorites,
     load_layout,
     load_music,
     load_music_selection,
+    load_play_times,
+    load_recently_played,
     load_sections,
+    load_show_recently_played,
+    order_by_play_time,
+    order_by_recently_played,
     parse_progress_seconds,
     probe_video_duration,
     probe_video_size,
+    record_recently_played,
     rescale_video_arguments,
     save_favorites,
 )
@@ -292,9 +300,11 @@ class GameStation(QMainWindow):
         music_tracks: list[Path] | None = None,
         music_loop: bool = True,
         layout: str = "horizontal",
+        show_recently_played: str = "off",
     ) -> None:
         super().__init__()
         self.tile_layout = layout
+        self.show_recently_played = show_recently_played
         self.setWindowTitle("GameStation")
         self.setObjectName("gameStation")
         self.game_process = QProcess(self)
@@ -302,6 +312,7 @@ class GameStation(QMainWindow):
         self.game_process.finished.connect(self._restore_after_game)
         self.game_process.errorOccurred.connect(self._handle_process_error)
         self.return_focus_tile: QPushButton | None = None
+        self.play_session: tuple[LaunchTile, float] | None = None
 
         background_layer: QWidget | None = None
         self.background_path = background
@@ -355,11 +366,23 @@ class GameStation(QMainWindow):
             self.favorites = load_favorites(self.state_path)
         except (OSError, ValueError) as error:
             self.favorites_load_error = f"Could not load favorites: {error}"
+        recently_played: dict[str, list[LaunchTile]] = {}
+        play_times: list[tuple[LaunchTile, float]] = []
+        self.recently_played_load_error: str | None = None
+        try:
+            if self.show_recently_played == "latest":
+                recently_played = load_recently_played(self.state_path)
+            elif self.show_recently_played == "timed":
+                play_times = load_play_times(self.state_path)
+        except (OSError, ValueError) as error:
+            self.recently_played_load_error = f"Could not load recently played: {error}"
+        self.column_keys: dict[QPushButton, str] = {}
+        self.default_column_orders: list[list[QPushButton]] = []
 
         self.boot_screen = boot_screen
         if self.boot_screen is not None:
             total_tiles = sum(len(section.tiles) for section in sections)
-            total_tiles += len(self.favorites) + 6
+            total_tiles += len(self.favorites) + 7
             self.boot_screen.start_build(total_tiles)
 
         self.tile_buttons: list[QPushButton] = []
@@ -387,12 +410,23 @@ class GameStation(QMainWindow):
                 continue
             heading = self._section_heading(section.title, len(section.tiles))
             self._add_section_heading(heading)
-            self._add_tile_row(section.tiles, heading=heading)
+            key = section.key or section.title
+            buttons = self._add_tile_row(section.tiles, heading=heading)
+            self.default_column_orders.append(list(buttons))
+            self.column_keys.update((button, key) for button in buttons)
+            if self.show_recently_played == "timed":
+                ordered = order_by_play_time(section.tiles, play_times)
+            else:
+                ordered = order_by_recently_played(section.tiles, recently_played.get(key, []))
+            self._order_column(buttons, ordered)
+            # Entering the row starts at its first tile, not the configured first one.
+            self.last_selected_indexes[-1] = 0
 
         self.system_tiles = [
             LaunchTile("Music Off", ""),
             LaunchTile("Next tune", ""),
             LaunchTile("Clear Favorites", ""),
+            LaunchTile("Reset Recently Played", ""),
             LaunchTile("Reload", ""),
             LaunchTile("Restart", "systemctl reboot"),
             LaunchTile("Poweroff", "systemctl poweroff"),
@@ -401,9 +435,10 @@ class GameStation(QMainWindow):
             self.system_tiles[0]: "musictoggle",
             self.system_tiles[1]: "nexttune",
             self.system_tiles[2]: "clear_favorites",
-            self.system_tiles[3]: "reload",
-            self.system_tiles[4]: "reboot",
-            self.system_tiles[5]: "poweroff",
+            self.system_tiles[3]: "reset_recently_played",
+            self.system_tiles[4]: "reload",
+            self.system_tiles[5]: "reboot",
+            self.system_tiles[6]: "poweroff",
         }
         system_heading = self._section_heading("System", len(self.system_tiles))
         self._add_section_heading(system_heading)
@@ -414,6 +449,7 @@ class GameStation(QMainWindow):
         self.music_toggle_button = system_buttons[0]
         self.next_tune_button = system_buttons[1]
         self.clear_favorites_button = system_buttons[2]
+        self.reset_recently_played_button = system_buttons[3]
 
         pending_warnings: list[str] = []
         if background is not None and background.suffix.lower() in VIDEO_SUFFIXES:
@@ -473,6 +509,8 @@ class GameStation(QMainWindow):
                 self.notify_warning(warning)
         if self.favorites_load_error is not None:
             self.notify_warning(self.favorites_load_error)
+        if self.recently_played_load_error is not None:
+            self.notify_warning(self.recently_played_load_error)
         for warning in pending_warnings:
             self.notify_warning(warning)
 
@@ -762,6 +800,55 @@ class GameStation(QMainWindow):
             self.tile_buttons[button_index:button_index] = buttons
         return buttons
 
+    def _reorder_row(self, ordered: list[QPushButton]) -> None:
+        row_index = next(index for index, row in enumerate(self.tile_rows) if ordered[0] in row)
+        row = self.tile_rows[row_index]
+        if row == ordered:
+            return
+        selected = row[self.last_selected_indexes[row_index]]
+        start = self.tile_buttons.index(row[0])
+        row_layout = row[0].parentWidget().layout()
+        for index, button in enumerate(ordered):
+            row_layout.removeWidget(button)
+            row_layout.insertWidget(index, button)
+        row[:] = ordered
+        self.tile_buttons[start:start + len(row)] = ordered
+        self.last_selected_indexes[row_index] = row.index(selected)
+        row_layout.activate()
+
+    def _order_column(self, buttons: list[QPushButton], ordered: list[LaunchTile]) -> None:
+        # Match by identity: duplicate config entries compare equal.
+        buttons_by_tile = {id(self.button_tiles[button]): button for button in buttons}
+        self._reorder_row([buttons_by_tile[id(tile)] for tile in ordered])
+
+    def _finish_play_session(self) -> None:
+        if self.play_session is None:
+            return
+        tile, started_at = self.play_session
+        self.play_session = None
+        try:
+            add_play_time(self.state_path, tile, time.monotonic() - started_at)
+            play_times = load_play_times(self.state_path)
+        except (OSError, ValueError) as error:
+            self.notify_warning(f"Could not save play time: {error}")
+            return
+        for buttons in self.default_column_orders:
+            tiles = [self.button_tiles[button] for button in buttons]
+            self._order_column(buttons, order_by_play_time(tiles, play_times))
+
+    def _move_to_first_in_column(self, tile: LaunchTile, button: QPushButton) -> None:
+        try:
+            record_recently_played(self.state_path, self.column_keys[button], tile)
+        except (OSError, ValueError) as error:
+            self.notify_warning(f"Could not save recently played: {error}")
+            return
+        row_index = next(index for index, row in enumerate(self.tile_rows) if button in row)
+        row = self.tile_rows[row_index]
+        self._reorder_row([button, *(other for other in row if other is not button)])
+        row_scroll = self.tile_row_scrolls[row_index]
+        row_scroll.horizontalScrollBar().setValue(0)
+        row_scroll.verticalScrollBar().setValue(0)
+
     def _toggle_focused_favorite(self) -> None:
         focused = self.focusWidget()
         tile = self.button_tiles.get(focused)
@@ -845,6 +932,7 @@ class GameStation(QMainWindow):
             return
         original_title = {
             "clear_favorites": "Clear Favorites",
+            "reset_recently_played": "Reset Recently Played",
             "reload": "Reload",
             "reboot": "Restart",
             "poweroff": "Power Off",
@@ -1161,6 +1249,8 @@ class GameStation(QMainWindow):
         if system_action is not None:
             self._confirm_system_action(system_action, source_button)
             return
+        if self.show_recently_played == "latest" and source_button in self.column_keys:
+            self._move_to_first_in_column(tile, source_button)
         try:
             executable, arguments = tile.command_parts()
         except ValueError as error:
@@ -1178,6 +1268,8 @@ class GameStation(QMainWindow):
         self.game_process.setArguments(arguments)
         self.game_process.setProcessChannelMode(QProcess.ProcessChannelMode.ForwardedChannels)
         self._set_child_process_input_blocked(True)
+        if self.show_recently_played == "timed":
+            self.play_session = (tile, time.monotonic())
         self.game_process.start()
         print(f"running {shlex.join([executable, *arguments])}", flush=True)
 
@@ -1200,7 +1292,7 @@ class GameStation(QMainWindow):
             self.next_music_track()
             return
 
-        if action in ("clear_favorites", "reload", "reboot", "poweroff"):
+        if action in ("clear_favorites", "reset_recently_played", "reload", "reboot", "poweroff"):
             if source_button is None:
                 return
 
@@ -1220,6 +1312,17 @@ class GameStation(QMainWindow):
                         self.favorites = []
                         self._refresh_favorites()
                     self._set_tile_title(self.clear_favorites_button, "Clear Favorites")
+                elif action == "reset_recently_played":
+                    try:
+                        clear_recently_played(self.state_path)
+                    except (OSError, ValueError) as error:
+                        self.notify_error(f"Could not reset recently played: {error}")
+                    else:
+                        for buttons in self.default_column_orders:
+                            self._reorder_row(buttons)
+                    self._set_tile_title(
+                        self.reset_recently_played_button, "Reset Recently Played"
+                    )
                 elif action == "reload":
                     os.execv(sys.executable, [sys.executable, *sys.argv])
                 else:
@@ -1261,11 +1364,17 @@ class GameStation(QMainWindow):
             self.notify_error(
                 f"{self.game_process.program()} exited with status {exit_code}"
             )
+        self._finish_play_session()
         if self.return_focus_tile is not None:
             self.return_focus_tile.setFocus(Qt.FocusReason.OtherFocusReason)
+            # Re-sorting by play time may have moved the tile out of view.
+            for row_scroll, row in zip(self.tile_row_scrolls, self.tile_rows):
+                if self.return_focus_tile in row:
+                    row_scroll.ensureWidgetVisible(self.return_focus_tile)
 
     def _handle_process_error(self, error: QProcess.ProcessError) -> None:
         if error == QProcess.ProcessError.FailedToStart:
+            self.play_session = None
             self._set_child_process_input_blocked(False)
             self.showFullScreen()
             self.raise_()
@@ -1420,6 +1529,11 @@ def main() -> int:
         layout = "horizontal"
         startup_errors.append(f"Layout configuration error: {error}")
     try:
+        show_recently_played = load_show_recently_played(arguments.config)
+    except (OSError, ValueError) as error:
+        show_recently_played = "off"
+        startup_errors.append(f"Recently played configuration error: {error}")
+    try:
         music_selection = load_music_selection(arguments.config)
         music_tracks = list(music_selection.tracks)
         music = music_tracks[0] if music_tracks else None
@@ -1441,6 +1555,7 @@ def main() -> int:
             music_tracks,
             music_loop,
             layout,
+            show_recently_played,
         )
     except ValueError as error:
         startup_errors.append(f"Background error: {error}")
@@ -1449,6 +1564,7 @@ def main() -> int:
             music=music,
             boot_screen=boot_screen,
             layout=layout,
+            show_recently_played=show_recently_played,
         )
     handoff = _StartupHandoff(window, boot_screen)
     handoff.start()

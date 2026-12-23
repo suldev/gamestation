@@ -4,11 +4,19 @@ import pytest
 
 from launcher import (
     LaunchTile,
+    add_play_time,
+    clear_recently_played,
     load_background,
+    load_favorites,
     load_layout,
     load_music,
     load_music_selection,
+    load_play_times,
+    load_recently_played,
     load_sections,
+    load_show_recently_played,
+    record_recently_played,
+    save_favorites,
 )
 
 
@@ -152,9 +160,78 @@ def test_layout_defaults_to_horizontal_and_validates_values(tmp_path: Path) -> N
         load_layout(config)
 
 
-def test_favorites_persist_in_state_file(tmp_path: Path) -> None:
-    from launcher import load_favorites, save_favorites
+def test_show_recently_played_defaults_to_off_and_validates_values(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text("general: {}\n", encoding="utf-8")
+    assert load_show_recently_played(config) == "off"
 
+    for value, expected in [("latest", "latest"), ("timed", "timed"), ("off", "off"), ("'off'", "off")]:
+        config.write_text(f"general:\n  show_recently_played: {value}\n", encoding="utf-8")
+        assert load_show_recently_played(config) == expected
+
+    for value in ("true", "sometimes"):
+        config.write_text(f"general:\n  show_recently_played: {value}\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="general.show_recently_played"):
+            load_show_recently_played(config)
+
+
+def test_play_time_accumulates_per_game_until_reset(tmp_path: Path) -> None:
+    state_path = tmp_path / "state.json"
+    game = LaunchTile("Game", "play", tmp_path / "game.rom")
+    service = LaunchTile("Service", "service")
+    record_recently_played(state_path, "console", game)
+    save_favorites(state_path, [game])
+    add_play_time(state_path, game, 60)
+    add_play_time(state_path, service, 5)
+    updated_game = LaunchTile("Game", "play --fullscreen", game.game)
+    add_play_time(state_path, updated_game, 30.5)
+
+    assert load_play_times(state_path) == [(updated_game, 90.5), (service, 5)]
+    assert load_recently_played(state_path) == {"console": [game]}
+
+    clear_recently_played(state_path)
+    assert load_play_times(state_path) == []
+    assert load_recently_played(state_path) == {}
+    assert load_favorites(state_path) == [game]
+
+
+def test_recording_recently_played_keeps_other_state(tmp_path: Path) -> None:
+    state_path = tmp_path / "state.json"
+    favorite = LaunchTile("Favorite", "favorite")
+    missing = LaunchTile("Missing", "play", tmp_path / "missing.rom")
+    game = LaunchTile("Game", "play", tmp_path / "game.rom")
+    save_favorites(state_path, [favorite])
+    record_recently_played(state_path, "removed_column", missing)
+    record_recently_played(state_path, "console", game)
+    record_recently_played(state_path, "console", missing)
+    updated_game = LaunchTile("Game", "play --fullscreen", game.game)
+    record_recently_played(state_path, "console", updated_game)
+
+    assert load_recently_played(state_path) == {
+        "removed_column": [missing],
+        "console": [updated_game, missing],
+    }
+    assert load_favorites(state_path) == [favorite]
+
+    clear_recently_played(state_path)
+    assert load_recently_played(state_path) == {}
+    assert load_favorites(state_path) == [favorite]
+
+
+def test_unexpected_recently_played_data_is_only_removed_by_reset(tmp_path: Path) -> None:
+    state_path = tmp_path / "state.json"
+    contents = '{"recently_played": []}'
+    state_path.write_text(contents, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="recently_played"):
+        record_recently_played(state_path, "console", LaunchTile("Game", "game"))
+    assert state_path.read_text(encoding="utf-8") == contents
+
+    clear_recently_played(state_path)
+    assert load_recently_played(state_path) == {}
+
+
+def test_favorites_persist_in_state_file(tmp_path: Path) -> None:
     state_path = tmp_path / "state.json"
     assert load_favorites(state_path) == []
     favorite = LaunchTile("Favorite", "favorite", tmp_path / "game.rom")

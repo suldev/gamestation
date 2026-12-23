@@ -1,9 +1,18 @@
+from types import SimpleNamespace
+
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QProcess, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel
 
-from launcher import LaunchTile, TileSection, load_favorites
+from launcher import (
+    LaunchTile,
+    TileSection,
+    load_favorites,
+    load_recently_played,
+    record_recently_played,
+    save_favorites,
+)
 from main import GameStation
 
 
@@ -69,8 +78,6 @@ def test_favorites_toggle_and_confirmation(app, monkeypatch, tmp_path, layout):
 
 
 def test_removing_last_favorite_restores_enabled_focus(app, monkeypatch, tmp_path):
-    from launcher import save_favorites
-
     monkeypatch.setattr(GameStation, "_start_controller_input", lambda self: None)
     state_path = tmp_path / "state.json"
     tile = LaunchTile("Game", "game")
@@ -84,6 +91,138 @@ def test_removing_last_favorite_restores_enabled_focus(app, monkeypatch, tmp_pat
     app.processEvents()
     assert window.focusWidget() is window.clear_favorites_button
     assert load_favorites(state_path) == []
+    window.close()
+
+
+@pytest.mark.parametrize("layout", ["horizontal", "vertical"])
+def test_clicked_tile_moves_first_until_reset(app, monkeypatch, tmp_path, layout):
+    monkeypatch.setattr(GameStation, "_start_controller_input", lambda self: None)
+    monkeypatch.setattr("main.shutil.which", lambda name: None)
+    state_path = tmp_path / "state.json"
+    tiles = [LaunchTile(name, name) for name in ("one", "two", "three")]
+    missing = LaunchTile("gone", "gone")
+    record_recently_played(state_path, "games", missing)
+    section = TileSection("Games", tiles, key="games")
+
+    def open_window():
+        window = GameStation(
+            [section], state_path=state_path, layout=layout, show_recently_played="latest"
+        )
+        window.resize(1000, 700)
+        window.show()
+        app.processEvents()
+        return window
+
+    def titles(window):
+        buttons = sorted(
+            window.tile_rows[0],
+            key=lambda button: button.y() if layout == "vertical" else button.x(),
+        )
+        assert buttons == window.tile_rows[0] == window.tile_buttons[:3]
+        return [window.button_tiles[button].title for button in buttons]
+
+    window = open_window()
+    assert titles(window) == ["one", "two", "three"]
+    clicked = window.tile_rows[0][2]
+    clicked.setFocus()
+    clicked.click()
+    app.processEvents()
+    assert titles(window) == ["three", "one", "two"]
+    assert window.focusWidget() is clicked
+    assert window.last_selected_indexes[0] == 0
+    window.close()
+
+    saved = state_path.read_text(encoding="utf-8")
+    window = open_window()
+    assert titles(window) == ["three", "one", "two"]
+    assert window.last_selected_indexes[0] == 0
+    assert state_path.read_text(encoding="utf-8") == saved
+    reset = window.reset_recently_played_button
+    reset.click()
+    assert load_recently_played(state_path) == {"games": [tiles[2], missing]}
+    reset.click()
+    app.processEvents()
+    assert titles(window) == ["one", "two", "three"]
+    assert load_recently_played(state_path) == {}
+    assert reset.findChild(QLabel, "tileTitle").text() == "Reset Recently Played"
+    window.close()
+
+
+def test_disabled_recently_played_ignores_history_and_favorite_clicks(app, monkeypatch, tmp_path):
+    monkeypatch.setattr(GameStation, "_start_controller_input", lambda self: None)
+    monkeypatch.setattr("main.shutil.which", lambda name: None)
+    state_path = tmp_path / "state.json"
+    tiles = [LaunchTile("one", "one"), LaunchTile("two", "two")]
+    record_recently_played(state_path, "games", tiles[1])
+    save_favorites(state_path, tiles)
+    saved = state_path.read_text(encoding="utf-8")
+    section = TileSection("Games", tiles, key="games")
+    window = GameStation([section], state_path=state_path)
+
+    assert [window.button_tiles[button] for button in window.tile_rows[1]] == tiles
+    window.tile_rows[1][1].click()
+    assert state_path.read_text(encoding="utf-8") == saved
+    window.close()
+
+    window = GameStation([section], state_path=state_path, show_recently_played="latest")
+    window.tile_rows[0][1].click()
+    assert [window.button_tiles[button] for button in window.tile_rows[0]] == tiles
+    assert state_path.read_text(encoding="utf-8") == saved
+    window.close()
+
+
+@pytest.mark.parametrize("layout", ["horizontal", "vertical"])
+def test_timed_mode_sorts_by_total_play_time(app, monkeypatch, tmp_path, layout):
+    monkeypatch.setattr(GameStation, "_start_controller_input", lambda self: None)
+    monkeypatch.setattr("main.shutil.which", lambda name: name)
+    clock = [0.0]
+    monkeypatch.setattr("main.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    state_path = tmp_path / "state.json"
+    tiles = [LaunchTile(name, name) for name in ("one", "two", "three")]
+    section = TileSection("Games", tiles, key="games")
+
+    def open_window():
+        window = GameStation(
+            [section], state_path=state_path, layout=layout, show_recently_played="timed"
+        )
+        monkeypatch.setattr(window.game_process, "start", lambda: None)
+        window.show()
+        app.processEvents()
+        return window
+
+    def titles(window, row_index):
+        return [window.button_tiles[button].title for button in window.tile_rows[row_index]]
+
+    def play(window, button, seconds):
+        button.click()
+        clock[0] += seconds
+        window._restore_after_game(0, QProcess.ExitStatus.NormalExit)
+        app.processEvents()
+        assert window.focusWidget() is button
+
+    window = open_window()
+    last = window.tile_rows[0][2]
+    last.click()
+    assert titles(window, 0) == ["one", "two", "three"]
+    clock[0] += 100
+    window._restore_after_game(0, QProcess.ExitStatus.NormalExit)
+    assert titles(window, 0) == ["three", "one", "two"]
+    play(window, window.tile_rows[0][2], 40)
+    assert titles(window, 0) == ["three", "two", "one"]
+
+    two = window.tile_rows[0][1]
+    two.setFocus()
+    QTest.keyClick(two, Qt.Key.Key_F)
+    play(window, window.tile_rows[0][0], 70)
+    assert titles(window, 1) == ["two", "three", "one"]
+
+    window.tile_rows[1][2].click()
+    clock[0] += 500
+    window._handle_process_error(QProcess.ProcessError.FailedToStart)
+    window.close()
+
+    window = open_window()
+    assert titles(window, 1) == ["two", "three", "one"]
     window.close()
 
 
