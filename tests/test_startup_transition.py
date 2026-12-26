@@ -4,7 +4,10 @@ from PySide6.QtMultimedia import QVideoFrame
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from main import BootScreen, GameStation, VideoBackground, _StartupHandoff
+from main import (
+    MOTDS, BootScreen, GameStation, LaunchTile, TileSection, VideoBackground,
+    _StartupHandoff,
+)
 
 
 @pytest.fixture
@@ -16,7 +19,8 @@ def make_transition(app, monkeypatch, tmp_path, video=False):
     monkeypatch.setattr(GameStation, "_start_controller_input", lambda self: None)
     boot_screen = BootScreen()
     boot_screen.show()
-    window = GameStation([], recently_played_path=tmp_path / "state.json")
+    window = GameStation([], state_path=tmp_path / "state.json", boot_screen=boot_screen)
+    assert boot_screen.message.text() == "Loading"
     if video:
         window.video_background = VideoBackground()
     handoff = _StartupHandoff(window, boot_screen)
@@ -24,15 +28,49 @@ def make_transition(app, monkeypatch, tmp_path, video=False):
     return window, boot_screen, handoff
 
 
+def finish_transition(handoff):
+    handoff.message_fade.setCurrentTime(500)
+    handoff.motd_timer.start(1)
+    QTest.qWait(500)
+
+
+def test_loading_is_shown_while_laying_out_tiles(app, monkeypatch, tmp_path):
+    monkeypatch.setattr(GameStation, "_start_controller_input", lambda self: None)
+    boot_screen = BootScreen()
+    boot_screen.show()
+    layout_messages = []
+    layout_tiles = GameStation._layout_tiles
+
+    def check_layout(window):
+        layout_messages.append(boot_screen.message.text())
+        layout_tiles(window)
+
+    monkeypatch.setattr(GameStation, "_layout_tiles", check_layout)
+    section = TileSection("Games", [LaunchTile(f"Game {i}", "") for i in range(30)])
+    window = GameStation([section], state_path=tmp_path / "state.json", boot_screen=boot_screen)
+    assert layout_messages == ["Loading"]
+    window.close()
+    boot_screen.close()
+
+
 def test_boot_stays_visible_until_main_window_paints(app, monkeypatch, tmp_path):
     window, boot_screen, handoff = make_transition(app, monkeypatch, tmp_path)
     assert boot_screen.isVisible()
     QTest.qWait(50)
     assert handoff.painted
+    assert handoff.motd_started
+    assert boot_screen.message.text() in MOTDS
+    assert not handoff.transition_started
+    handoff.message_fade.setCurrentTime(500)
+    motd_image = boot_screen.grab().toImage()
+    QTest.qWait(1900)
+    assert boot_screen.isVisible()
+    assert not handoff.transition_started
+    QTest.qWait(200)
     assert handoff.transition_started
     assert not handoff.finished
     assert handoff.overlay.isVisible()
-    assert not handoff.overlay.pixmap().isNull()
+    assert handoff.overlay.pixmap().toImage() == motd_image
     animation = handoff.fade_animation
     handoff._finish()
     assert handoff.fade_animation is animation
@@ -52,7 +90,7 @@ def test_main_window_is_covered_before_show_and_during_alignment(app, monkeypatc
     boot_screen = BootScreen()
     boot_screen.showFullScreen()
     app.processEvents()
-    window = GameStation([], recently_played_path=tmp_path / "state.json")
+    window = GameStation([], state_path=tmp_path / "state.json", boot_screen=boot_screen)
     window.video_background = VideoBackground()
     handoff = _StartupHandoff(window, boot_screen)
     show_full_screen = window.showFullScreen
@@ -86,7 +124,8 @@ def test_main_window_is_covered_before_show_and_during_alignment(app, monkeypatc
                   (screenshot.width() - 1, screenshot.height() - 1)]:
         assert screenshot.pixel(*point) == cover.pixel(*point)
     handoff.timer.start(1)
-    QTest.qWait(500)
+    QTest.qWait(50)
+    finish_transition(handoff)
     window.close()
 
 
@@ -95,12 +134,16 @@ def test_video_handoff_waits_for_valid_frame(app, monkeypatch, tmp_path):
     QTest.qWait(50)
     assert handoff.painted
     assert boot_screen.isVisible()
+    assert boot_screen.message.text() == "Loading"
+    assert not handoff.motd_started
     assert not handoff.finished
 
     image = QImage(16, 16, QImage.Format.Format_RGB32)
     image.fill(0xFF112233)
     window.video_background.sink.setVideoFrame(QVideoFrame(image))
-    QTest.qWait(500)
+    QTest.qWait(50)
+    assert handoff.motd_started
+    finish_transition(handoff)
     assert handoff.finished
     assert not boot_screen.isVisible()
     window.close()
@@ -111,10 +154,31 @@ def test_video_handoff_times_out_without_a_frame(app, monkeypatch, tmp_path):
     QTest.qWait(30)
     assert boot_screen.isVisible()
     handoff.timer.start(10)
-    QTest.qWait(500)
+    QTest.qWait(50)
+    assert handoff.motd_started
+    finish_transition(handoff)
     assert handoff.finished
     assert window.isVisible()
     assert not boot_screen.isVisible()
+    window.close()
+
+
+def test_video_timeout_does_not_skip_waiting_for_paint(app, monkeypatch, tmp_path):
+    monkeypatch.setattr(GameStation, "_start_controller_input", lambda self: None)
+    boot_screen = BootScreen()
+    boot_screen.show()
+    window = GameStation([], state_path=tmp_path / "state.json", boot_screen=boot_screen)
+    window.video_background = VideoBackground()
+    handoff = _StartupHandoff(window, boot_screen)
+    handoff._video_timeout()
+    QTest.qWait(50)
+    assert not handoff.motd_started
+    assert boot_screen.message.text() == "Loading"
+    handoff.start()
+    QTest.qWait(50)
+    assert handoff.painted
+    assert handoff.motd_started
+    finish_transition(handoff)
     window.close()
 
 
@@ -122,14 +186,16 @@ def test_video_handoff_accepts_frame_received_before_showing_window(app, monkeyp
     monkeypatch.setattr(GameStation, "_start_controller_input", lambda self: None)
     boot_screen = BootScreen()
     boot_screen.show()
-    window = GameStation([], recently_played_path=tmp_path / "state.json")
+    window = GameStation([], state_path=tmp_path / "state.json", boot_screen=boot_screen)
     window.video_background = VideoBackground()
     image = QImage(16, 16, QImage.Format.Format_RGB32)
     image.fill(0xFF112233)
     window.video_background.sink.setVideoFrame(QVideoFrame(image))
     handoff = _StartupHandoff(window, boot_screen)
     handoff.start()
-    QTest.qWait(500)
+    QTest.qWait(50)
+    assert handoff.motd_started
+    finish_transition(handoff)
     assert handoff.finished
     assert not boot_screen.isVisible()
     window.close()

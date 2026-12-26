@@ -1,9 +1,9 @@
-general: # Required
+general:
   background: /path/to/background.png
-  recently_played: 100
   music: /path/to/music
   play: shuffle
   layout: vertical
+  show_recently_played: off
 directory1:
   title: "Directory 1"
   type: directory
@@ -12,6 +12,7 @@ directory1:
   extensions:
     - txt
     - zip
+  # show_recently_played: latest # Optional, overrides general
 directory2:
   title: "Directory 2"
   type: directory
