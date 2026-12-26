@@ -400,6 +400,7 @@ class GameStation(QMainWindow):
         self.tile_row_scrolls: list[QScrollArea] = []
         self.tile_rows: list[list[QPushButton]] = []
         self.tile_row_headings: list[QWidget] = []
+        self.tile_row_separators: list[QFrame | None] = []
         self.last_selected_indexes: list[int] = []
         self.system_actions: dict[LaunchTile, str] = {}
         self.system_action_confirm_timer = QTimer(self)
@@ -427,10 +428,25 @@ class GameStation(QMainWindow):
             mode = section.show_recently_played or self.show_recently_played
             self.column_modes.update((button, mode) for button in buttons)
             if mode == "timed":
-                self._order_column(buttons, order_by_play_time(section.tiles, play_times))
+                ordered = order_by_play_time(section.tiles, play_times)
+                separator_count = sum(
+                    1
+                    for tile in ordered
+                    if any(
+                        is_same_tile(tile, played) and seconds > 0
+                        for played, seconds in play_times
+                    )
+                )
+                self._order_column(buttons, ordered, separator_count)
             elif mode == "latest":
                 recent = recently_played.get(key, [])
-                self._order_column(buttons, order_by_recently_played(section.tiles, recent))
+                ordered = order_by_recently_played(section.tiles, recent)
+                separator_count = sum(
+                    1
+                    for tile in ordered
+                    if any(is_same_tile(tile, played) for played in recent)
+                )
+                self._order_column(buttons, ordered, separator_count)
             # Entering the row starts at its first tile, not the configured first one.
             self.last_selected_indexes[-1] = 0
 
@@ -507,6 +523,7 @@ class GameStation(QMainWindow):
             }
             QPushButton#gameTile:hover,
             QPushButton#gameTile:focus { border: 2px solid #739bd0; }
+            QFrame#recentlyPlayedSeparator { background: #9aaca1; }
             QWidget#tileArtwork { background: black; }
             QLabel#tileTitle {
                 background: black; color: Gainsboro;
@@ -797,12 +814,14 @@ class GameStation(QMainWindow):
             self.tile_row_scrolls.append(row_scroll)
             self.tile_rows.append(buttons)
             self.tile_row_headings.append(heading)
+            self.tile_row_separators.append(None)
             self.last_selected_indexes.append(0)
         else:
             row_index = 0
             self.tile_row_scrolls.insert(row_index, row_scroll)
             self.tile_rows.insert(row_index, buttons)
             self.tile_row_headings.insert(row_index, heading)
+            self.tile_row_separators.insert(row_index, None)
             self.last_selected_indexes.insert(row_index, 0)
             self.favorites_row_scroll = row_scroll
         if insert_at is None:
@@ -815,6 +834,12 @@ class GameStation(QMainWindow):
     def _reorder_row(self, ordered: list[QPushButton]) -> None:
         row_index = next(index for index, row in enumerate(self.tile_rows) if ordered[0] in row)
         row = self.tile_rows[row_index]
+        separator = self.tile_row_separators[row_index]
+        if separator is not None:
+            separator.parentWidget().layout().removeWidget(separator)
+            separator.setParent(None)
+            separator.deleteLater()
+            self.tile_row_separators[row_index] = None
         if row == ordered:
             return
         selected = row[self.last_selected_indexes[row_index]]
@@ -828,10 +853,49 @@ class GameStation(QMainWindow):
         self.last_selected_indexes[row_index] = row.index(selected)
         row_layout.activate()
 
-    def _order_column(self, buttons: list[QPushButton], ordered: list[LaunchTile]) -> None:
+    def _set_row_separator(self, row_index: int, prefix_count: int) -> None:
+        if prefix_count <= 0 or prefix_count >= len(self.tile_rows[row_index]):
+            return
+
+        row_layout = self.tile_rows[row_index][0].parentWidget().layout()
+        separator = QFrame()
+        separator.setObjectName("recentlyPlayedSeparator")
+        separator.setFrameShape(
+            QFrame.Shape.VLine
+            if self.tile_layout == "horizontal"
+            else QFrame.Shape.HLine
+        )
+        separator.setFrameShadow(QFrame.Shadow.Plain)
+        separator.setLineWidth(2)
+        separator.setMidLineWidth(0)
+        row_layout.insertWidget(prefix_count, separator)
+        self.tile_row_separators[row_index] = separator
+        self._layout_row_separator(row_index)
+
+    def _layout_row_separator(self, row_index: int) -> None:
+        separator = self.tile_row_separators[row_index]
+        if separator is None:
+            return
+        if self.tile_layout == "horizontal":
+            separator.setFixedSize(2, max(1, round(self.width() * 0.10) * 2))
+        else:
+            panel_width = max(1, min(480, round((self.width() - 112) * 0.44)))
+            separator.setFixedSize(panel_width, 2)
+
+    def _order_column(
+        self,
+        buttons: list[QPushButton],
+        ordered: list[LaunchTile],
+        separator_count: int = 0,
+    ) -> None:
         # Match by identity: duplicate config entries compare equal.
         buttons_by_tile = {id(self.button_tiles[button]): button for button in buttons}
         self._reorder_row([buttons_by_tile[id(tile)] for tile in ordered])
+        if separator_count > 0:
+            row_index = next(
+                index for index, row in enumerate(self.tile_rows) if buttons[0] in row
+            )
+            self._set_row_separator(row_index, separator_count)
 
     def _finish_play_session(self) -> None:
         if self.play_session is None:
@@ -848,7 +912,16 @@ class GameStation(QMainWindow):
             if self.column_modes[buttons[0]] != "timed":
                 continue
             tiles = [self.button_tiles[button] for button in buttons]
-            self._order_column(buttons, order_by_play_time(tiles, play_times))
+            ordered = order_by_play_time(tiles, play_times)
+            separator_count = sum(
+                1
+                for tile in ordered
+                if any(
+                    is_same_tile(tile, played) and seconds > 0
+                    for played, seconds in play_times
+                )
+            )
+            self._order_column(buttons, ordered, separator_count)
 
     def _is_timed(self, tile: LaunchTile) -> bool:
         # A game in any timed column counts, wherever it was launched from.
@@ -869,6 +942,9 @@ class GameStation(QMainWindow):
         row_index = next(index for index, row in enumerate(self.tile_rows) if button in row)
         row = self.tile_rows[row_index]
         self._reorder_row([button, *(other for other in row if other is not button)])
+        self.last_selected_indexes[row_index] = 0
+        if self.column_modes[button] == "latest":
+            self._set_row_separator(row_index, 1)
         row_scroll = self.tile_row_scrolls[row_index]
         row_scroll.horizontalScrollBar().setValue(0)
         row_scroll.verticalScrollBar().setValue(0)
@@ -905,6 +981,7 @@ class GameStation(QMainWindow):
             row_scroll = self.tile_row_scrolls.pop(row_index)
             buttons = self.tile_rows.pop(row_index)
             self.tile_row_headings.pop(row_index)
+            self.tile_row_separators.pop(row_index)
             self.last_selected_indexes.pop(row_index)
             self.content_layout.removeWidget(row_scroll)
             for button in buttons:
@@ -1042,6 +1119,8 @@ class GameStation(QMainWindow):
                 )
                 row_scroll.setFixedWidth(panel_width)
                 row_scroll.setFixedHeight(list_height)
+            for row_index in range(len(self.tile_row_separators)):
+                self._layout_row_separator(row_index)
             QTimer.singleShot(0, self._center_focused_section)
             return
 
@@ -1065,6 +1144,8 @@ class GameStation(QMainWindow):
             )
             scrollbar_height = row_scroll.horizontalScrollBar().sizeHint().height()
             row_scroll.setFixedHeight(panel_height + scrollbar_height + 2)
+        for row_index in range(len(self.tile_row_separators)):
+            self._layout_row_separator(row_index)
         QTimer.singleShot(0, self._center_focused_section)
 
     @staticmethod

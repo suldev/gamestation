@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 from PySide6.QtCore import QProcess, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QLabel, QFrame
 
 from launcher import (
     LaunchTile,
@@ -124,11 +124,13 @@ def test_clicked_tile_moves_first_until_reset(app, monkeypatch, tmp_path, layout
 
     window = open_window()
     assert titles(window) == ["one", "two", "three"]
+    assert window.findChildren(QFrame, "recentlyPlayedSeparator") == []
     clicked = window.tile_rows[0][2]
     clicked.setFocus()
     clicked.click()
     app.processEvents()
     assert titles(window) == ["three", "one", "two"]
+    assert len(window.findChildren(QFrame, "recentlyPlayedSeparator")) == 1
     assert window.focusWidget() is clicked
     assert window.last_selected_indexes[0] == 0
     window.close()
@@ -136,6 +138,7 @@ def test_clicked_tile_moves_first_until_reset(app, monkeypatch, tmp_path, layout
     saved = state_path.read_text(encoding="utf-8")
     window = open_window()
     assert titles(window) == ["three", "one", "two"]
+    assert len(window.findChildren(QFrame, "recentlyPlayedSeparator")) == 1
     assert window.last_selected_indexes[0] == 0
     assert state_path.read_text(encoding="utf-8") == saved
     reset = window.reset_recently_played_button
@@ -144,6 +147,7 @@ def test_clicked_tile_moves_first_until_reset(app, monkeypatch, tmp_path, layout
     reset.click()
     app.processEvents()
     assert titles(window) == ["one", "two", "three"]
+    assert window.findChildren(QFrame, "recentlyPlayedSeparator") == []
     assert load_recently_played(state_path) == {}
     assert reset.findChild(QLabel, "tileTitle").text() == "Reset Recently Played"
     window.close()
